@@ -30,7 +30,7 @@ permissions:
   contents: write
 jobs:
   transfer:
-    name: Transfer ${{ matrix.tag }}
+    name: Transfer ${{ matrix.tag }} (shard ${{ matrix.shard }})
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     strategy:
@@ -38,9 +38,12 @@ jobs:
       max-parallel: 4
       matrix:
         tag: ${{ fromJSON(inputs.only_tag == 'all' && '["v1.12.0", "v1.8.0", "v1.11.0", "v1.6.0", "v1.10.0", "v1.16.0", "v1.9.0", "v1.7.0", "v1.5.0", "v1.13.0", "v1.4.0", "v1.3.0", "v1.15.0", "v1.14.0", "v1.17.0", "v1.2.0", "v1.1.0", "v1.0.0"]' || format('["{0}"]', inputs.only_tag)) }}
+        shard: ${{ fromJSON(inputs.only_tag == 'all' && '[0]' || '[0,1,2,3]') }}
     env:
       DATA_TOKEN: ${{ github.token }}
       MIGRATION_TAG: ${{ matrix.tag }}
+      MIGRATION_SHARD: ${{ matrix.shard }}
+      MIGRATION_SHARDS: ${{ inputs.only_tag == 'all' && '1' || '4' }}
     steps:
       - name: Verify source bytes and upload missing files
         shell: bash
@@ -151,10 +154,21 @@ jobs:
           matching = [r for r in releases if r["tag_name"] == tag]
           assert len(matching) == 1, f"Expected a single destination release for {tag}"
           release_id = matching[0]["id"]
+          # Greedy assignment by size gives each selected file one uploader.
+          shards = int(os.environ.get("MIGRATION_SHARDS", "1"))
+          owner = int(os.environ.get("MIGRATION_SHARD", "0"))
+          assigned = [{} for _ in range(shards)]
+          loads = [0] * shards
+          for name, pair in sorted(expected.items(), key=lambda row: (-row[1][0],row[0])):
+              group = min(range(shards), key=lambda k: (loads[k], k))
+              assigned[group][name] = pair
+              loads[group] += pair[0]
+          work = assigned[owner]
+          print(f"Checking shard {owner+1} of {shards} for {tag}: {len(work)} assets", flush=True)
           existing = dest_assets()
           assert set(existing).issubset(expected), f"Unexpected existing assets for {tag}"
           with tempfile.TemporaryDirectory() as temporary:
-              for name,(size, digest) in sorted(expected.items(), key=lambda row: -row[1][0]):
+              for name,(size, digest) in work.items():
                   pair = size, digest
                   if name in existing:
                       assert correct(existing[name], pair), f"Existing bytes differ: {tag}/{name}"
@@ -198,9 +212,9 @@ jobs:
                   if path.parent == Path(temporary):
                       path.unlink()
           final = dest_assets()
-          assert set(final) == set(expected)
-          for name, pair in expected.items():
+          assert set(final).issubset(expected) and set(work).issubset(final)
+          for name, pair in work.items():
               assert correct(final[name],pair), f"Final digest mismatch: {tag}/{name}"
-          print(f"Verified all {len(expected)} asset(s) for {tag}", flush=True)
+          print(f"Verified all {len(work)} assigned asset(s) for {tag}", flush=True)
 
           PYTHON
