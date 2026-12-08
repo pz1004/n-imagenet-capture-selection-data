@@ -1,0 +1,30 @@
+name: Verify public release downloads
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - name: Fetch verification inputs from the dispatched commit without signing in
+        env:
+          REVISION: ${{ github.sha }}
+        run: |
+          base="https://raw.githubusercontent.com/pz1004/n-imagenet-capture-selection-data/$REVISION"
+          curl --fail --silent --show-error --location "$base/downloads.csv" --output downloads.csv
+          curl --fail --silent --show-error --location "$base/.github/scripts/verify_downloads.py" --output verify_downloads.py
+      - name: Download and checksum every public release file
+        run: python3 verify_downloads.py
+      - name: Save the measured byte counts and SHA-256 digests
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: verified-public-downloads
+          path: verified-downloads.csv
+          if-no-files-found: error
+          retention-days: 90
+
