@@ -1,0 +1,185 @@
+name: Migrate verified release downloads
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  transfer:
+    name: Transfer ${{ matrix.tag }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        tag: ["v1.12.0", "v1.8.0", "v1.11.0", "v1.6.0", "v1.10.0", "v1.16.0", "v1.9.0", "v1.7.0", "v1.5.0", "v1.13.0", "v1.4.0", "v1.3.0", "v1.15.0", "v1.14.0", "v1.17.0", "v1.2.0", "v1.1.0", "v1.0.0"]
+    env:
+      DATA_TOKEN: ${{ github.token }}
+      MIGRATION_TAG: ${{ matrix.tag }}
+    steps:
+      - name: Verify source bytes and upload missing files
+        shell: bash
+        run: |
+          python3 -u - <<'PYTHON'
+          from pathlib import Path
+          import csv
+          import hashlib
+          import http.client
+          import io
+          import json
+          import os
+          import random
+          import re
+          import subprocess
+          import tempfile
+          import time
+          import urllib.error
+          import urllib.parse
+          import urllib.request
+
+          destination = "pz1004/n-imagenet-capture-selection-data"
+          source = "pz1004/n-imagenet-capture-selection"
+          assert os.environ["GITHUB_REPOSITORY"] == destination
+          tag = os.environ["MIGRATION_TAG"]
+          token = os.environ["DATA_TOKEN"]
+          api = "https://api.github.com/repos/"
+          headers = {"User-Agent": "N-ImageNet-release-migration",
+                     "Accept": "application/vnd.github+json",
+                     "X-GitHub-Api-Version": "2022-11-28"}
+
+
+          def api_get(repo, path, authorized=False):
+              assert repo in (source, destination)
+              request_headers = dict(headers)
+              if authorized:
+                  assert repo == destination
+                  request_headers["Authorization"] = "Bearer " + token
+              req = urllib.request.Request(api + repo + path, headers=request_headers)
+              for attempt in range(4):
+                  try:
+                      with urllib.request.urlopen(req, timeout=60) as response:
+                          return json.load(response)
+                  except urllib.error.HTTPError as error:
+                      if error.code not in (429, 500, 502, 503, 504) or attempt == 3:
+                          raise
+                  except (TimeoutError, ConnectionError, urllib.error.URLError):
+                      if attempt == 3:
+                          raise
+                  time.sleep(3 * 2**attempt + random.uniform(0, 1))
+
+
+          def read_manifest():
+              commit = os.environ["GITHUB_SHA"]
+              assert re.fullmatch(r"[0-9a-f]{40}", commit)
+              url = f"https://raw.githubusercontent.com/{destination}/{commit}/downloads.csv"
+              with urllib.request.urlopen(url, timeout=40) as response:
+                  rows = list(csv.DictReader(io.StringIO(response.read().decode("utf-8-sig"))))
+              records = {}
+              for row in rows:
+                  name, release = row["filename"], row["tag"]
+                  assert re.fullmatch(r"[A-Za-z0-9._-]+", name)
+                  assert re.fullmatch(r"v1\.[0-9]+\.0", release)
+                  assert re.fullmatch(r"[0-9a-f]{64}", row["sha256"])
+                  assert row["url"] == f"https://github.com/{destination}/releases/download/{release}/{name}"
+                  key = f"{release}/{name}"
+                  assert key not in records
+                  records[key] = (int(row["bytes"]), row["sha256"])
+              canonical = "\n".join(f"{key}\t{size}\t{digest}" for key, (size, digest) in sorted(records.items()))
+              assert len(records) == 65
+              assert hashlib.sha256(canonical.encode()).hexdigest() == "f682803a08b549f5eb9440631d3c24076ae9c4297366edf96256cd29bc8f79e6"
+              return {k.split("/", 1)[1]: v for k,v in records.items() if k.split("/", 1)[0] == tag}
+
+
+          def dest_assets():
+              return {a["name"]: a for a in api_get(destination, f"/releases/{release_id}/assets?per_page=100", True)}
+
+
+          def correct(asset, expected):
+              return (asset["state"],asset["size"],asset.get("digest")) == ("uploaded",expected[0],"sha256:"+expected[1])
+
+
+          def sha_file(path):
+              with open(path, "rb") as fp:
+                  return hashlib.file_digest(fp, "sha256").hexdigest()
+
+
+          def upload(path, name, content_type):
+              url_path = f"/repos/{destination}/releases/{release_id}/assets?" + urllib.parse.urlencode({"name": name})
+              conn = http.client.HTTPSConnection("uploads.github.com", timeout=900, blocksize=1024*1024)
+              try:
+                  with path.open("rb") as fp:
+                      conn.request("POST", url_path, body=fp, headers={
+                          **headers, "Authorization": "Bearer " + token, "Content-Type": content_type,
+                          "Content-Length": str(path.stat().st_size)})
+                      response = conn.getresponse()
+                      raw = response.read()
+                      if response.status == 201:
+                          return json.loads(raw)
+                      raise RuntimeError(f"GitHub upload status {response.status}: {raw[:180]!r}")
+              finally:
+                  conn.close()
+
+
+          expected = read_manifest()
+          assert expected, f"No assets for {tag}"
+          releases = api_get(destination, "/releases?per_page=100", True)
+          matching = [r for r in releases if r["tag_name"] == tag]
+          assert len(matching) == 1, f"Expected a single destination release for {tag}"
+          release_id = matching[0]["id"]
+          existing = dest_assets()
+          assert set(existing).issubset(expected), f"Unexpected existing assets for {tag}"
+          source_meta = None
+          with tempfile.TemporaryDirectory() as temporary:
+              for name,(size, digest) in sorted(expected.items(), key=lambda row: -row[1][0]):
+                  pair = size, digest
+                  if name in existing:
+                      assert correct(existing[name], pair), f"Existing bytes differ: {tag}/{name}"
+                      print(f"Verified existing {tag}/{name} ({size:,} bytes)", flush=True)
+                      continue
+                  if source_meta is None:
+                      src_release = api_get(source, "/releases/tags/" + tag)
+                      source_meta = {a["name"]: a for a in src_release["assets"]}
+                  remote = source_meta[name]
+                  assert correct(remote,pair), f"Source metadata mismatch: {name}"
+                  original = f"https://github.com/{source}/releases/download/{tag}/{name}"
+                  assert remote["browser_download_url"] == original
+                  if os.environ.get("LOCAL_ASSET_BACKUP"):
+                      path = Path(os.environ["LOCAL_ASSET_BACKUP"]) / tag / name
+                  else:
+                      path = Path(temporary) / name
+                      print(f"Downloading {tag}/{name} ({size:,} bytes)", flush=True)
+                      subprocess.run(["curl","--silent","--show-error","--fail","--location",
+                                      "--proto","=https","--proto-redir","=https","--retry","4",
+                                      "--retry-all-errors","--connect-timeout","20","--max-time","900",
+                                      "--output", str(path), original], check=True)
+                  assert path.stat().st_size == size and sha_file(path) == digest
+                  print(f"Uploading {tag}/{name}", flush=True)
+                  for attempt in range(4):
+                      try:
+                          uploaded = upload(path, name, remote["content_type"])
+                      except (OSError, RuntimeError,http.client.HTTPException) as err:
+                          wait = 5 * 2**attempt
+                          print(f"Attempt {attempt+1} for {name}: {err}; checking destination", flush=True)
+                          time.sleep(wait)
+                          item = dest_assets().get(name)
+                          if item is not None:
+                              assert correct(item,pair), f"Conflicting destination record for {name}; inspect before retry"
+                              uploaded = item
+                          elif attempt == 3:
+                              raise
+                          else:
+                              continue
+                      assert correct(uploaded,pair)
+                      assert uploaded["content_type"] == remote["content_type"]
+                      assert uploaded["browser_download_url"] == f"https://github.com/{destination}/releases/download/{tag}/{name}"
+                      print(f"Verified uploaded {tag}/{name} sha256:{digest}", flush=True)
+                      break
+                  if path.parent == Path(temporary):
+                      path.unlink()
+          final = dest_assets()
+          assert set(final) == set(expected)
+          for name, pair in expected.items():
+              assert correct(final[name],pair), f"Final digest mismatch: {tag}/{name}"
+          print(f"Verified all {len(expected)} asset(s) for {tag}", flush=True)
+
+          PYTHON
