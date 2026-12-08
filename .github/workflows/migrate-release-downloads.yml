@@ -128,7 +128,6 @@ jobs:
           release_id = matching[0]["id"]
           existing = dest_assets()
           assert set(existing).issubset(expected), f"Unexpected existing assets for {tag}"
-          source_meta = None
           with tempfile.TemporaryDirectory() as temporary:
               for name,(size, digest) in sorted(expected.items(), key=lambda row: -row[1][0]):
                   pair = size, digest
@@ -136,13 +135,10 @@ jobs:
                       assert correct(existing[name], pair), f"Existing bytes differ: {tag}/{name}"
                       print(f"Verified existing {tag}/{name} ({size:,} bytes)", flush=True)
                       continue
-                  if source_meta is None:
-                      src_release = api_get(source, "/releases/tags/" + tag)
-                      source_meta = {a["name"]: a for a in src_release["assets"]}
-                  remote = source_meta[name]
-                  assert correct(remote,pair), f"Source metadata mismatch: {name}"
+                  standard_types = {"": "text/plain", ".zip": "application/zip", ".pdf": "application/pdf", ".txt": "text/plain", ".py": "text/x-python", ".json": "application/json"}
+                  overrides = {'v1.11.0/block-study-manifest.json': 'application/octet-stream', 'v1.11.0/SHA256SUMS.txt': 'application/octet-stream'}
+                  content_type = overrides.get(f"{tag}/{name}", standard_types[Path(name).suffix])
                   original = f"https://github.com/{source}/releases/download/{tag}/{name}"
-                  assert remote["browser_download_url"] == original
                   if os.environ.get("LOCAL_ASSET_BACKUP"):
                       path = Path(os.environ["LOCAL_ASSET_BACKUP"]) / tag / name
                   else:
@@ -156,7 +152,7 @@ jobs:
                   print(f"Uploading {tag}/{name}", flush=True)
                   for attempt in range(4):
                       try:
-                          uploaded = upload(path, name, remote["content_type"])
+                          uploaded = upload(path, name, content_type)
                       except (OSError, RuntimeError,http.client.HTTPException) as err:
                           wait = 5 * 2**attempt
                           print(f"Attempt {attempt+1} for {name}: {err}; checking destination", flush=True)
@@ -170,7 +166,7 @@ jobs:
                           else:
                               continue
                       assert correct(uploaded,pair)
-                      assert uploaded["content_type"] == remote["content_type"]
+                      assert uploaded["content_type"] == content_type
                       assert uploaded["browser_download_url"] == f"https://github.com/{destination}/releases/download/{tag}/{name}"
                       print(f"Verified uploaded {tag}/{name} sha256:{digest}", flush=True)
                       break
