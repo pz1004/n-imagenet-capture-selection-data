@@ -4,6 +4,8 @@ This repository hosts 65 downloadable files for the [N-ImageNet capture selectio
 
 The [download index](downloads.csv) lists the release, filename, byte count, SHA-256 checksum, and direct URL for every file. When saving multiple files, use a directory for each release because some filenames recur. To verify a complete local copy, run `sha256sum -c SHA256SUMS` from the directory containing the release folders and the [checksum manifest](SHA256SUMS).
 
+An [anonymous download check](https://github.com/pz1004/n-imagenet-capture-selection-data/actions/runs/48082622365) verified the SHA-256 checksums of all 65 files (23,067,937,964 bytes) against the original release records.
+
 Some archived files cite download links under the study repository. Use the same release label and filename in this repository. The [download index](downloads.csv) gives the full URLs.
 
 | Release | Analysis | Files |
