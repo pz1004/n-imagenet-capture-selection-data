@@ -1,6 +1,31 @@
 name: Migrate verified release downloads
 on:
   workflow_dispatch:
+    inputs:
+      only_tag:
+        description: Release to transfer or check
+        type: choice
+        default: all
+        options:
+          - all
+          - v1.12.0
+          - v1.8.0
+          - v1.11.0
+          - v1.6.0
+          - v1.10.0
+          - v1.16.0
+          - v1.9.0
+          - v1.7.0
+          - v1.5.0
+          - v1.13.0
+          - v1.4.0
+          - v1.3.0
+          - v1.15.0
+          - v1.14.0
+          - v1.17.0
+          - v1.2.0
+          - v1.1.0
+          - v1.0.0
 permissions:
   contents: write
 jobs:
@@ -12,7 +37,7 @@ jobs:
       fail-fast: false
       max-parallel: 4
       matrix:
-        tag: ["v1.12.0", "v1.8.0", "v1.11.0", "v1.6.0", "v1.10.0", "v1.16.0", "v1.9.0", "v1.7.0", "v1.5.0", "v1.13.0", "v1.4.0", "v1.3.0", "v1.15.0", "v1.14.0", "v1.17.0", "v1.2.0", "v1.1.0", "v1.0.0"]
+        tag: ${{ fromJSON(inputs.only_tag == 'all' && '["v1.12.0", "v1.8.0", "v1.11.0", "v1.6.0", "v1.10.0", "v1.16.0", "v1.9.0", "v1.7.0", "v1.5.0", "v1.13.0", "v1.4.0", "v1.3.0", "v1.15.0", "v1.14.0", "v1.17.0", "v1.2.0", "v1.1.0", "v1.0.0"]' || format('["{0}"]', inputs.only_tag)) }}
     env:
       DATA_TOKEN: ${{ github.token }}
       MIGRATION_TAG: ${{ matrix.tag }}
